@@ -100,16 +100,20 @@ class Tooltip:
             )
             label.pack(ipadx=1)
 
+            # Set an initial geometry before update_idletasks() so the
+            # overrideredirect window does not flash at the desktop origin
+            # while idletasks drain.
+            x = self._widget.winfo_pointerx() + 20
+            y = self._widget.winfo_pointery() + 15
+            self._tipwindow.geometry(f"+{x}+{y}")
+
             self._tipwindow.update_idletasks()
             tip_w = self._tipwindow.winfo_width()
             tip_h = self._tipwindow.winfo_height()
 
+            # Nudge inside the screen edges if the pointer sits near a border.
             screen_w = self._widget.winfo_screenwidth()
             screen_h = self._widget.winfo_screenheight()
-            x = self._widget.winfo_pointerx() + 20
-            y = self._widget.winfo_pointery() + 15
-
-            # Screen borders guard
             if x + tip_w > screen_w:
                 x = screen_w - tip_w - 10
             if y + tip_h > screen_h:
