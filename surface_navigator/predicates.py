@@ -345,7 +345,9 @@ class MineralIs(Predicate):
 
     Tritium is *not* special here: a surface spot with tritium ore is just like
     any other mineral spot. A tritium *ring* is matched by :class:`HasTritiumRing`
-    instead. The "rings or spots" combination lives in the UI query library.
+    instead -- rings also carry ``mineral_type = 'Tritium'``, so ``MineralIs``
+    explicitly excludes them (see :meth:`sql`). The "rings or spots" combination
+    lives in the UI query library.
     """
 
     label = "Surface Mineral"
@@ -378,9 +380,22 @@ class MineralIs(Predicate):
     def sql(self, ctx: QueryContext) -> tuple[str, list[Any]]:
         if not self.to_find:
             return "1 = 1", []
+        # A tritium *ring* also carries mineral_type = 'Tritium', so without the
+        # guard below "mineral: tritium" would match rings too. Rings live in
+        # space, not on a surface, so "Surface Mineral" must mean a planetary
+        # spot -- exclude rings. That is what makes "(ring AND mineral)" return
+        # nothing, and keeps HasTritiumRing meaningful on its own.
         return (
-            "(surface_spots.mineral_type = ? OR surface_spots.mineral_original LIKE ?)",
-            [self.to_find, f"%{self.to_find}%"],
+            (
+                "(surface_spots.mineral_type = ? "
+                "OR surface_spots.mineral_original LIKE ?) "
+                "AND (surface_spots.flags & ?) = 0"
+            ),
+            [
+                self.to_find,
+                f"%{self.to_find}%",
+                SurfaceSpotFlags.TRITIUM_RING_PRESENT.value,
+            ],
         )
 
     def validate_context(self, ctx: QueryContext) -> None:

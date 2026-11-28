@@ -926,6 +926,30 @@ def test_query_spots_bounded_by_predicate(db: DatabaseManager):
     assert [sp.star_system for sp in result] == ["Alpha"]
 
 
+def test_query_spots_mineral_does_not_match_ring(db: DatabaseManager):
+    """A tritium ring carries mineral_type = 'Tritium', so a bare mineral
+    match would catch it too. ``MineralIs`` must mean a *planetary* spot and
+    exclude rings -- this is what makes "(ring AND mineral)" return nothing."""
+    db.add_spot(_tritium_ring_spot("Alpha", "B 5 A Ring"))
+    db.add_spot(_spot("Beta", "b2", 11.0, 21.0, "iron"))
+    # The ring's mineral_type is 'Tritium', but it is not a surface mineral.
+    assert db.query_spots(MineralIs("tritium"), QueryContext(), system="Alpha") == []
+    # A real planetary tritium spot still matches.
+    db.add_spot(_spot("Gamma", "g1", 12.0, 22.0, "tritium"))
+    assert [sp.star_system for sp in db.query_spots(MineralIs("tritium"), QueryContext())] == [
+        "Gamma"
+    ]
+
+
+def test_query_spots_ring_and_mineral_is_empty(db: DatabaseManager):
+    """Regression for the builder: (ring OR mineral) then AND'd back to
+    (ring AND mineral) must find nothing, since a ring is not a mineral spot."""
+    db.add_spot(_tritium_ring_spot("Alpha", "B 5 A Ring"))
+    db.add_spot(_spot("Beta", "b2", 11.0, 21.0, "iron"))
+    result = db.query_spots(And(HasTritiumRing(), MineralIs("iron")), QueryContext())
+    assert result == []
+
+
 def test_query_spots_missing_input_raises_even_when_unbounded(
     db: DatabaseManager,
 ):

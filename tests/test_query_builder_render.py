@@ -19,19 +19,20 @@ from surface_navigator.predicates import (
     And,
     MineralIs,
     Not,
-    Or,
     OnBody,
+    Or,
     Predicate,
     WithinLightYears,
 )
 from surface_navigator.query_builder.render import (
     BuilderState,
+    GroupNode,
     LineNode,
     WidgetNode,
     build,
+    build_group,
     load,
 )
-
 
 # ---- build: assembling a tree from state ----------------------------------
 
@@ -245,3 +246,128 @@ def test_roundtrip_drops_previously_empty_lines():
         ]
     )
     assert _roundtrip(original) == build(original)
+
+
+# ---- groups: one level of nesting -----------------------------------------
+
+
+def _or_group(*leaves: Predicate) -> GroupNode:
+    return GroupNode(members=[WidgetNode(leaf) for leaf in leaves])
+
+
+def test_build_group_becomes_nested_or_inside_line_and():
+    # (MineralIs OR OnBody) AND WithinLightYears  -> one line, one group.
+    state = BuilderState(
+        lines=[
+            LineNode(
+                widgets=[
+                    WidgetNode(group=_or_group(MineralIs("iridium"), OnBody("Earth"))),
+                    WidgetNode(WithinLightYears(10.0)),
+                ]
+            )
+        ]
+    )
+    result = build(state)
+    assert isinstance(result, Or)
+    line = result.predicates[0]
+    assert isinstance(line, And)
+    group = line.predicates[0]
+    assert isinstance(group, Or)
+    assert group.predicates == [MineralIs("iridium"), OnBody("Earth")]
+    assert line.predicates[1] == WithinLightYears(10.0)
+
+
+def test_build_and_group_uses_and_joiner():
+    state = BuilderState(
+        lines=[
+            LineNode(
+                widgets=[
+                    WidgetNode(group=GroupNode(combinator="and",
+                                              members=[WidgetNode(MineralIs("iridium"))]))
+                ]
+            )
+        ]
+    )
+    group = build(state).predicates[0].predicates[0]
+    assert isinstance(group, And)
+
+
+def test_build_negated_group_wraps_in_not():
+    state = BuilderState(
+        lines=[
+            LineNode(
+                widgets=[
+                    WidgetNode(
+                        group=GroupNode(
+                            members=[WidgetNode(MineralIs("iridium"))],
+                            not_=True,
+                        )
+                    )
+                ]
+            )
+        ]
+    )
+    built = build_group(state.lines[0].widgets[0].group)
+    assert isinstance(built, Not)
+
+
+def test_build_skips_empty_group():
+    # A line whose only entry is an empty group contributes nothing.
+    state = BuilderState(lines=[LineNode(widgets=[WidgetNode(group=GroupNode())])])
+    assert build(state) is None
+
+
+def test_load_rebuilds_nested_group():
+    tree = And(Or(MineralIs("iridium"), OnBody("Earth")), WithinLightYears(10.0))
+    state = load(tree)
+    assert len(state.lines) == 1
+    widgets = state.lines[0].widgets
+    assert len(widgets) == 2
+    group = widgets[0].group
+    assert group is not None
+    assert group.combinator == "or"
+    assert [m.predicate for m in group.members] == [
+        MineralIs("iridium"),
+        OnBody("Earth"),
+    ]
+    assert widgets[1].predicate == WithinLightYears(10.0)
+
+
+def test_load_negated_nested_group():
+    tree = And(Not(Or(MineralIs("iridium"), OnBody("Earth"))))
+    state = load(tree)
+    group = state.lines[0].widgets[0].group
+    assert group is not None and group.not_ is True
+
+
+def test_roundtrip_preserves_nested_group():
+    state = BuilderState(
+        lines=[
+            LineNode(
+                widgets=[
+                    WidgetNode(group=_or_group(MineralIs("iridium"), OnBody("Earth"))),
+                    WidgetNode(WithinLightYears(10.0), not_=True),
+                ]
+            )
+        ]
+    )
+    assert _roundtrip(state) == build(state)
+
+
+def test_roundtrip_preserves_and_group():
+    state = BuilderState(
+        lines=[
+            LineNode(
+                widgets=[
+                    WidgetNode(
+                        group=GroupNode(
+                            combinator="and",
+                            members=[WidgetNode(MineralIs("iridium")),
+                                     WidgetNode(OnBody("Earth"))],
+                        )
+                    )
+                ]
+            )
+        ]
+    )
+    assert _roundtrip(state) == build(state)

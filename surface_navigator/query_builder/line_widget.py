@@ -15,10 +15,11 @@ import tkinter as tk
 from collections.abc import Callable, Iterator
 from tkinter import ttk
 
-from ..predicates import KNOWN_PREDICATES, And, Not, Predicate
+from ..predicates import KNOWN_PREDICATES, And, Predicate
 from ..ui_tooltip import Tooltip
 from .base import DataContext, PredicateEditor
-from .render import LineNode, WidgetNode
+from .group_widget import GroupWidget
+from .render import LineNode, WidgetNode, build_widget_node
 
 
 class LineWidget(ttk.Frame):
@@ -34,7 +35,10 @@ class LineWidget(ttk.Frame):
     ) -> None:
         super().__init__(parent)
         self.data = data
-        self._widgets: list[tuple[ttk.Frame, PredicateEditor]] = []
+        # A line holds two kinds of cells in order: a leaf editor (stored as its
+        # ``(container, editor)`` pair) or a nested :class:`GroupWidget`. Kept in
+        # one list so display order matches add order regardless of kind.
+        self._cells: list[tuple[ttk.Frame, PredicateEditor] | GroupWidget] = []
         self._line_not = tk.BooleanVar(value=False)
         self._on_activate = on_activate
         self._on_remove = on_remove
@@ -111,6 +115,11 @@ class LineWidget(ttk.Frame):
                 label=f"NOT {label}",
                 command=lambda c=cls: self._add(c, True),
             )
+        # A group is one AND-sibling that itself holds an OR'd/AND'd set of
+        # conditions -- this is what lets a line express ``(A or B) and C``.
+        menu.add_separator()
+        menu.add_command(label="＋ OR group", command=lambda: self._add_group("or"))
+        menu.add_command(label="＋ AND group", command=lambda: self._add_group("and"))
         # A way to dismiss the menu without picking a predicate. ``lambda: None``
         # (rather than ``menu.destroy``) lets ``tk_popup`` withdraw the menu
         # itself, so the ``grab_release`` in ``finally`` stays happy.
@@ -143,7 +152,7 @@ class LineWidget(ttk.Frame):
         widget: PredicateEditor = pred.make_widget(parent=container, data=self.data)
         if not_:
             widget.set_not(True)
-        self._widgets.append((container, widget))
+        self._cells.append((container, widget))
         # The NOT toggle lives in the container (destroyed on removal), so the
         # tooltip is tracked per-widget and detached in ``remove_widget``.
         not_btn = widget.get_not_button()
@@ -155,9 +164,16 @@ class LineWidget(ttk.Frame):
         self._on_activate(self)
 
     def remove_widget(self, widget: PredicateEditor) -> None:
-        for container, other in self._widgets:
-            if other is widget:
-                self._widgets.remove((container, widget))
+        # Snapshot: a group may remove itself (when its last member goes) while
+        # we are still iterating.
+        for cell in list(self._cells):
+            if isinstance(cell, GroupWidget):
+                cell.remove_widget(widget)
+                if not cell.has_widgets():
+                    cell.remove()
+            elif cell[1] is widget:
+                container, _ = cell
+                self._cells.remove(cell)
                 # Detach before the container (and its NOT button) is gone.
                 tip = self._widget_tooltips.pop(widget, None)
                 if tip is not None:
@@ -180,9 +196,12 @@ class LineWidget(ttk.Frame):
         for tip in self._widget_tooltips.values():
             tip.detach()
         self._widget_tooltips.clear()
-        for container, _ in self._widgets:
-            container.destroy()
-        self._widgets.clear()
+        for cell in self._cells:
+            if isinstance(cell, GroupWidget):
+                cell.destroy_internal()
+            else:
+                cell[0].destroy()
+        self._cells.clear()
         # Then the line-level tooltips (line NOT, remove, add).
         for tip in self._tooltips:
             tip.detach()
@@ -194,26 +213,64 @@ class LineWidget(ttk.Frame):
 
     # -- round-trip -------------------------------------------------------
     def iter_widgets(self) -> Iterator[PredicateEditor]:
-        """Yield the live editors in order (used by the host to refresh them)."""
-        for _container, widget in self._widgets:
-            yield widget
+        """Yield the live editors in order (used by the host to refresh them).
+
+        Recurses into nested groups so a condition inside a group is refreshed
+        too (e.g. ``In Current System`` after a system change).
+        """
+        for cell in self._cells:
+            if isinstance(cell, GroupWidget):
+                yield from cell.iter_widgets()
+            else:
+                yield cell[1]
 
     def build(self) -> LineNode:
-        widgets = [
-            WidgetNode(predicate=w.get_predicate(), not_=w.is_not())
-            for _, w in self._widgets
-        ]
+        widgets: list[WidgetNode] = []
+        for cell in self._cells:
+            if isinstance(cell, GroupWidget):
+                widgets.append(WidgetNode(group=cell.build()))
+            else:
+                _container, w = cell
+                widgets.append(WidgetNode(predicate=w.get_predicate(), not_=w.is_not()))
         return LineNode(widgets=widgets, not_=self._line_not.get())
 
     def load(self, node: LineNode) -> None:
         self._line_not.set(node.not_)
         for wn in node.widgets:
-            self.add_widget(wn.predicate, wn.not_)
+            if wn.group is not None:
+                group = self._add_group(wn.group.combinator)
+                group.load(wn.group)
+            else:
+                assert wn.predicate is not None
+                self.add_widget(wn.predicate, wn.not_)
         self._refresh_label()
 
     # -- helpers ----------------------------------------------------------
     def _add(self, cls: type[Predicate], not_: bool) -> None:
         self.add_widget(cls(), not_)
+
+    def _add_group(self, combinator: str) -> GroupWidget:
+        """Create an empty nested group (OR or AND) as a new AND-sibling."""
+        group = GroupWidget(
+            self._widgets_row,
+            data=self.data,
+            on_remove=self._remove_group_callback,
+            combinator=combinator,
+        )
+        # Pack into the row as a left-to-right AND-sibling, aligned with leaf
+        # containers. The group never packs itself, so without this it would be
+        # created (and stored in ``_cells``) yet never shown -- the "clicking
+        # OR group does nothing" bug.
+        group.pack(side=tk.LEFT, padx=2)
+        self._cells.append(group)
+        self._refresh_label()
+        self._on_activate(self)
+        return group
+
+    def _remove_group_callback(self, group: GroupWidget) -> None:
+        self._cells.remove(group)
+        group.destroy()
+        self._refresh_label()
 
     def _add_tooltip(self, widget: tk.Widget, text: str) -> None:
         """Attach a static hover tooltip and remember it for cleanup."""
@@ -222,7 +279,7 @@ class LineWidget(ttk.Frame):
 
     def _refresh_label(self) -> None:
         node = self.build()
-        children = [Not(w.predicate) if w.not_ else w.predicate for w in node.widgets]
+        children = [c for c in (build_widget_node(w) for w in node.widgets) if c]
         text = And(*children).describe() if children else ""
         if node.not_:
             text = f"NOT {text}"
