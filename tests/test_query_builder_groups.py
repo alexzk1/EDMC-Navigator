@@ -90,7 +90,7 @@ def test_group_iter_widgets_yields_members(root, data):
 def test_line_build_reaches_into_group(root, data):
     line = LineWidget(root, data=data, on_activate=lambda _l: None, on_remove=lambda _l: True)
     line.add_widget(WithinLightYears(5.0), False)
-    line._add_group("or")
+    line.add_group("or")
     line._cells[-1].add_widget(MineralIs("iridium"), False)
     line._cells[-1].add_widget(OnBody("Earth"), False)
 
@@ -107,10 +107,21 @@ def test_line_build_reaches_into_group(root, data):
     line.destroy()
 
 
+def test_add_group_defaults_to_or(root, data):
+    # The menu offers a single "OR/AND group" entry; OR is the default, and the
+    # group's own toggle switches it to AND -- so callers never pick on create.
+    line = LineWidget(root, data=data, on_activate=lambda _l: None, on_remove=lambda _l: True)
+    line.add_group()
+    group = line._cells[-1]
+    assert isinstance(group, GroupWidget)
+    assert group.build().combinator == "or"
+    line.destroy()
+
+
 def test_line_iter_widgets_recurses_into_group(root, data):
     line = LineWidget(root, data=data, on_activate=lambda _l: None, on_remove=lambda _l: True)
     line.add_widget(WithinLightYears(5.0), False)
-    line._add_group("or")
+    line.add_group("or")
     line._cells[-1].add_widget(MineralIs("iridium"), False)
 
     yielded = [w.get_predicate() for w in line.iter_widgets()]
@@ -121,7 +132,7 @@ def test_line_iter_widgets_recurses_into_group(root, data):
 def test_line_group_roundtrip(root, data):
     line = LineWidget(root, data=data, on_activate=lambda _l: None, on_remove=lambda _l: True)
     line.add_widget(WithinLightYears(5.0), False)
-    line._add_group("or")
+    line.add_group("or")
     line._cells[-1].add_widget(MineralIs("iridium"), False)
     line._cells[-1].add_widget(OnBody("Earth"), True)  # negated member
     node = line.build()
@@ -142,7 +153,7 @@ def test_line_group_roundtrip(root, data):
 
 def test_remove_last_group_member_removes_group(root, data):
     line = LineWidget(root, data=data, on_activate=lambda _l: None, on_remove=lambda _l: True)
-    line._add_group("or")
+    line.add_group("or")
     group = line._cells[-1]
     group.add_widget(MineralIs("iridium"), False)
 
@@ -156,7 +167,7 @@ def test_remove_last_group_member_removes_group(root, data):
 
 def test_load_group_preserves_combinator_and_negation(root, data):
     line = LineWidget(root, data=data, on_activate=lambda _l: None, on_remove=lambda _l: True)
-    line._add_group("and")
+    line.add_group("and")
     line._cells[-1].add_widget(MineralIs("iridium"), False)
     line._cells[-1]._not.set(True)
     node = line.build()

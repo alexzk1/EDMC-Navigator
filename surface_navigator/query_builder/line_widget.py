@@ -117,9 +117,10 @@ class LineWidget(ttk.Frame):
             )
         # A group is one AND-sibling that itself holds an OR'd/AND'd set of
         # conditions -- this is what lets a line express ``(A or B) and C``.
+        # One entry, defaulting to OR: the group's own toggle switches it to
+        # AND, so two menu items would be redundant.
         menu.add_separator()
-        menu.add_command(label="＋ OR group", command=lambda: self._add_group("or"))
-        menu.add_command(label="＋ AND group", command=lambda: self._add_group("and"))
+        menu.add_command(label="＋ OR/AND group", command=lambda: self.add_group("or"))
         # A way to dismiss the menu without picking a predicate. ``lambda: None``
         # (rather than ``menu.destroy``) lets ``tk_popup`` withdraw the menu
         # itself, so the ``grab_release`` in ``finally`` stays happy.
@@ -238,7 +239,7 @@ class LineWidget(ttk.Frame):
         self._line_not.set(node.not_)
         for wn in node.widgets:
             if wn.group is not None:
-                group = self._add_group(wn.group.combinator)
+                group = self.add_group(wn.group.combinator)
                 group.load(wn.group)
             else:
                 assert wn.predicate is not None
@@ -249,8 +250,12 @@ class LineWidget(ttk.Frame):
     def _add(self, cls: type[Predicate], not_: bool) -> None:
         self.add_widget(cls(), not_)
 
-    def _add_group(self, combinator: str) -> GroupWidget:
-        """Create an empty nested group (OR or AND) as a new AND-sibling."""
+    def add_group(self, combinator: str = "or") -> GroupWidget:
+        """Create an empty nested group (OR or AND) as a new AND-sibling.
+
+        Defaults to OR, since the group's own toggle switches it to AND -- the
+        caller never needs to pick on creation.
+        """
         group = GroupWidget(
             self._widgets_row,
             data=self.data,

@@ -195,8 +195,8 @@ def _combinator_of(node: Predicate) -> str:
 def _load_group(inner: Predicate, default_not: bool, combinator: str) -> GroupNode:
     """Rebuild one nested group from its tree node (Option A: leaves only)."""
     group = GroupNode(combinator=combinator, not_=default_not)
-    for member in inner.predicates:
-        m_not, m_inner = _unwrap_not(member)
+    for member in inner.predicates: # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType, reportAttributeAccessIssue]
+        m_not, m_inner = _unwrap_not(member) # pyright: ignore[reportUnknownArgumentType]
         group.members.append(WidgetNode(predicate=m_inner, not_=m_not))
     return group
 

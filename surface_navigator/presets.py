@@ -66,7 +66,11 @@ class Preset:
 BUILTIN_PRESETS: list[Preset] = [
     Preset(
         name="Find Any Tritium",
-        query=Or(HasTritiumRing(), MineralIs("tritium")),
+        # Wrapped in ``And`` on purpose: a lone ``Or`` would load as two
+        # separate lines, but the ``And`` of one OR group makes it a single
+        # cluster the user can extend (e.g. AND a distance) -- the whole point
+        # of groups. Logically identical to ``Or(HasTritiumRing(), ...)``.
+        query=And(Or(HasTritiumRing(), MineralIs("tritium"))),
         readonly=True,
     ),
     Preset(

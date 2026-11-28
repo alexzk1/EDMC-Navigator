@@ -17,6 +17,7 @@ tkinter, no display -- so it is testable headlessly.
 
 from surface_navigator.predicates import (
     And,
+    HasTritiumRing,
     MineralIs,
     Not,
     OnBody,
@@ -331,6 +332,24 @@ def test_load_rebuilds_nested_group():
         OnBody("Earth"),
     ]
     assert widgets[1].predicate == WithinLightYears(10.0)
+
+
+def test_load_preset_group_is_single_cluster():
+    # The "Find Any Tritium" preset is ``And(Or(ring, mineral))`` -- wrapped in
+    # ``And`` on purpose so it loads as ONE OR group (one extendable cluster)
+    # rather than two separate lines, which a bare ``Or`` would have done.
+    tree = And(Or(HasTritiumRing(), MineralIs("tritium")))
+    state = load(tree)
+    assert len(state.lines) == 1
+    widgets = state.lines[0].widgets
+    assert len(widgets) == 1
+    group = widgets[0].group
+    assert group is not None
+    assert group.combinator == "or"
+    assert [m.predicate for m in group.members] == [
+        HasTritiumRing(),
+        MineralIs("tritium"),
+    ]
 
 
 def test_load_negated_nested_group():

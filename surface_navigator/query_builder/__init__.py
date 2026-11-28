@@ -16,4 +16,4 @@ Layout of the package:
 
 from __future__ import annotations
 
-__all__ = ["render", "base", "line_widget", "builder_window"]
+__all__ = ["base", "builder_window", "line_widget", "render"] # pyright: ignore[reportUnsupportedDunderAll]

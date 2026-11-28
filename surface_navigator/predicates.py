@@ -599,7 +599,7 @@ def _cutoff_iso(days: float) -> str:
     import datetime
 
     cutoff = (
-        datetime.datetime.now(datetime.timezone.utc)
+        datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017
         - datetime.timedelta(days=days)
     )
     return cutoff.strftime("%Y-%m-%d %H:%M:%S")

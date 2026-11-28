@@ -140,7 +140,7 @@ def _compare_spots(
         return -1
     if ka == kb:
         return _cmp_ids(a, b)
-    return 1 if (ka < kb) == reverse else -1
+    return 1 if (ka < kb) == reverse else -1 # type: ignore
 
 
 def sort_results(
@@ -219,6 +219,7 @@ class QueryBuilderWindow(tk.Toplevel):
         self._run_btn: ttk.Button
         self._top_not_btn: ttk.Checkbutton
         self._add_line_btn: ttk.Button
+        self._add_group_btn: ttk.Button
         self._remove_line_btn: ttk.Button
         self._reset_builder_btn: ttk.Button
         self._load_btn: ttk.Button
@@ -356,6 +357,10 @@ class QueryBuilderWindow(tk.Toplevel):
             "Add a new condition line. Multiple lines are combined with OR.",
         )
         Tooltip(
+            self._add_group_btn,
+            "Add an OR/AND group to this line. Toggle between OR and AND inside it.",
+        )
+        Tooltip(
             self._remove_line_btn,
             "Remove the last condition line.",
         )
@@ -455,6 +460,10 @@ class QueryBuilderWindow(tk.Toplevel):
             controls, text="＋ Add Line", command=self._add_line
         )
         self._add_line_btn.pack(side=tk.LEFT)
+        self._add_group_btn = ttk.Button(
+            controls, text="＋ Group", command=self._add_group_to_active
+        )
+        self._add_group_btn.pack(side=tk.LEFT, padx=(6, 0))
         self._remove_line_btn = ttk.Button(
             controls, text="− Remove Line", command=self._remove_last_line
         )
@@ -619,6 +628,18 @@ class QueryBuilderWindow(tk.Toplevel):
         # Object must cleanup internal stuff.
         assert len(self._lines) > 0
         return self._lines[-1].remove()
+
+    def _add_group_to_active(self) -> None:
+        """Add an empty OR group to the active line.
+
+        Mirrors ``_remove_last_line`` by targeting the same line the line-
+        controls operate on, so a group lands where the user is working. An
+        empty group contributes nothing until members are added, so it is left
+        as the active line for the palette to fill.
+        """
+        if not self._lines:
+            self._add_line()
+        self._lines[-1].add_group()
 
     def _add_to_active(self, cls: Any, not_: bool) -> None:
         if self._active_line is None:
