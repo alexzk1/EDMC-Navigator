@@ -67,7 +67,7 @@ class GroupWidget(ttk.Frame):
         self._group_not.pack(side=tk.LEFT)
         self._label = ttk.Label(header, text="")
         self._label.pack(side=tk.LEFT, padx=(6, 6))
-        self._remove_btn = ttk.Button(header, text="✕", width=3, command=self.remove)
+        self._remove_btn = ttk.Button(header, text="✖", width=3, command=self.remove)
         self._remove_btn.pack(side=tk.RIGHT)
 
         # Members sit on their own row, indented under the header.
@@ -75,7 +75,7 @@ class GroupWidget(ttk.Frame):
         self._members_row.pack(fill=tk.X, padx=10)
 
         self._add_btn = ttk.Button(
-            self._members_row, text="＋", width=3, command=self._open_add_menu
+            self._members_row, text="➕", width=3, command=self._open_add_menu
         )
         self._add_btn.pack(side=tk.RIGHT, pady=2)
 
