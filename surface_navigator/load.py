@@ -194,14 +194,7 @@ class SurfaceNavigatorPlugin:
                 # Reset any stored navigation in overlay, we're out...
                 self._overlay.navigate_to(None)
                 return True
-            case (
-                "ApproachBody"
-                | "Touchdown"
-                | "Liftoff"
-                | "Embark"
-                | "Disembark"
-                | "SupercruiseExit"
-            ):
+            case "ApproachBody" | "Touchdown" | "Liftoff" | "Embark" | "Disembark":
                 dirty_new_body = entry.get("Body") or ""
                 if dirty_new_body == system:
                     dirty_new_body = ""

@@ -66,6 +66,32 @@ def is_navigable(
     )
 
 
+def is_in_open_space(body_name: str, star_name: str) -> bool:
+    """Whether the current body names a star (or nothing) -- i.e. open space.
+
+    The main table has two views: a *planetary* view (only the spots on the
+    body we are on/near) and a *system* view (every spot in the system). Which
+    one is correct hinges on whether we are actually on a body. The catch is
+    that ``body_name`` is the *cleaned* name -- the system prefix stripped -- so
+    a star does not look like a body at all:
+
+    * a single-star system's star shares the system name exactly (the ``A``
+      designation is omitted), so ``body_name == star_name``;
+    * a multi-star system appends a single letter (``A``/``B``/...), so the
+      cleaned name is one alpha character;
+    * a moon or ring still carries a number (``B 5 B Ring``, ``A 1 f``).
+
+    Anything else -- a planet (``4``, ``B 2``), a moon (``A 1 f``) -- is a body
+    we can be on, so the planetary view applies. An empty ``body_name`` (deep
+    space, no body named) counts as open space too.
+    """
+    if not body_name:
+        return True
+    if body_name == star_name:
+        return True
+    return len(body_name) == 1 and body_name.isalpha()
+
+
 class MainGUIWidget(ttk.Frame):
     # Width (px) of the narrow numeric-style columns: "#", "body", "rigs", "nav".
     _NUMERIC_COLUMNS_WIDTH: int = 15
@@ -239,7 +265,7 @@ class MainGUIWidget(ttk.Frame):
 
     def _load_data(self):
 
-        is_system_list: bool = self.current_location is None
+        is_system_list: bool = self._in_open_space()
         for item in self._tree.get_children():
             self._tree.delete(item)
         spots = (
@@ -482,17 +508,31 @@ class MainGUIWidget(ttk.Frame):
             except (KeyError, ValueError, TypeError):
                 pass
 
-    def _set_current_location(self, data: EventParams):
-        """Update the GUI's knowledge of where we are and whether we are on surface.
+    def _in_open_space(self) -> bool:
+        """Whether to show the whole-system view rather than one body's spots.
 
-        A rebuild fires on a view toggle (system <-> surface), a body change
+        Open space is either no body yet (``current_location is None``) or a
+        body that names a star -- see :func:`is_in_open_space`. The planetary
+        view only makes sense while we are on or within a real body.
+        """
+        loc = self.current_location
+        if loc is None:
+            return True
+        star_name = loc.star_system.star_name if loc.star_system else ""
+        return is_in_open_space(loc.body_name, star_name)
+
+    def _set_current_location(self, data: EventParams):
+        """Update the GUI's knowledge of where we are and whether we are in open
+        space or on a body.
+
+        A rebuild fires on a view toggle (system <-> body), a body change
         (landing, take off, carrier jump) or a system change (a jump to a new
         star, or the very first event after startup - when ``current_system``
         goes from ``None`` to a real value). A pure position move while staying
         on the same body is throttled to once per ``REFRESH_INTERVAL_SEC`` so the
         re-sort does not flicker on the ~1-2s coordinate stream.
         """
-        was_on_surface = self.current_location is not None
+        was_in_open_space = self._in_open_space()
         prev_system = self.current_system
         self.current_location = data.location
         self.current_system = data.system
@@ -504,7 +544,7 @@ class MainGUIWidget(ttk.Frame):
                 + " "
                 + self.current_location.body_name
             )
-        need_switch = was_on_surface != (self.current_location is not None)
+        need_switch = was_in_open_space != self._in_open_space()
         system_changed = prev_system is None or (
             self.current_system is not None
             and prev_system.star_name != self.current_system.star_name
@@ -512,7 +552,7 @@ class MainGUIWidget(ttk.Frame):
         body_changed = body != self.last_known_full_body
         if need_switch or body_changed or system_changed:
             if need_switch:
-                self._sync_view_columns(missing_body=self.current_location is None)
+                self._sync_view_columns(missing_body=self._in_open_space())
             self.last_known_full_body = body
             self._rebuild_and_sort()
             self._last_gui_refresh = time.time()

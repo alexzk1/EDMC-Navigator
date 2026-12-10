@@ -1,8 +1,12 @@
-"""Tests for surface_navigator.load event handling: last-system tracking.
+"""Tests for surface_navigator.load event handling.
 
-The DB backfill itself lives in ``test_database.py`` (``update_existing_star_coords``);
-here we verify that ``_update_last_system`` rebuilds ``self.last_system`` from
-the event without clobbering values the event does not carry.
+Last-system tracking (``_update_last_system``) and the DB backfill it feeds
+live in ``test_database.py`` (``update_existing_star_coords``); here we verify
+that ``_update_last_system`` rebuilds ``self.last_system`` from the event
+without clobbering values the event does not carry, and that
+``_extract_location_from_journal`` only rewrites the current body on a real
+body event -- a cruise exit must not adopt the star it reports as dominant
+(the binary-system bug).
 
 Plugin instances are built without ``__init__`` (via ``__new__``) so the tests
 control ``last_system`` directly and do not touch the overlay or the mining
@@ -11,6 +15,7 @@ updater.
 
 from surface_navigator.load import SurfaceNavigatorPlugin
 from surface_navigator.models import StarSystem
+from surface_navigator.player_location import PlayerLocation
 
 
 def _plugin():
@@ -187,3 +192,58 @@ def test_ring_scan_silent_when_signal_is_not_tritium(monkeypatch):
     )
     assert plugin._overlay.calls == 0  # pyright: ignore[reportPrivateUsage]
     assert plugin.db_manager.recorded == []
+
+
+# ---- _extract_location_from_journal ----------------------------------------
+
+
+def _located_on(system: str, body: str):
+    plugin = _plugin()
+    plugin.current_location = PlayerLocation(
+        star_system=StarSystem(star_name=system),
+        body_name=body,
+    )
+    return plugin
+
+
+def test_supercruise_exit_does_not_adopt_reported_star_body():
+    # Regression for the binary-system cruise-exit bug: a cruise exit reports the
+    # gravitationally dominant body, which in a two-star system is a star
+    # (cleaned to a lone letter "B"). That must NOT become "where we are" -- the
+    # body only changes on a real body event (Touchdown/Liftoff/...). Adopting it
+    # would make is_in_open_space flip to the system view and empty the table.
+    plugin = _located_on("Hypeae Broo SS-U d2-0", "B 5")
+    entry = {
+        "event": "SupercruiseExit",
+        "Body": "Hypeae Broo SS-U d2-0 B",
+        "BodyType": "Star",
+    }
+    result = plugin._extract_location_from_journal(
+        "Hypeae Broo SS-U d2-0", entry, {}
+    )
+    assert result is False
+    assert plugin.current_location.body_name == "B 5"
+
+
+def test_supercruise_entry_does_not_adopt_reported_star_body():
+    # Same guard for the entry direction: entering cruise near a star must not
+    # rewrite the current body to that star.
+    plugin = _located_on("Hypeae Broo SS-U d2-0", "B 5")
+    result = plugin._extract_location_from_journal(
+        "Hypeae Broo SS-U d2-0", {"event": "SupercruiseEntry"}, {}
+    )
+    assert result is False
+    assert plugin.current_location.body_name == "B 5"
+
+
+def test_touchdown_still_switches_body():
+    # Sanity: a real body event still updates the body, so the planetary view
+    # keeps working once the pilot actually lands.
+    plugin = _located_on("Hypeae Broo SS-U d2-0", "B 5")
+    result = plugin._extract_location_from_journal(
+        "Hypeae Broo SS-U d2-0",
+        {"event": "Touchdown", "Body": "Hypeae Broo SS-U d2-0 B 1"},
+        {},
+    )
+    assert result is True
+    assert plugin.current_location.body_name == "B 1"
