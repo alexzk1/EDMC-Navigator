@@ -12,7 +12,7 @@ try:
     from .mined_names import Commodities
     from .mining_event_detector import RhinoMiningEventDetector
     from .models import RingScanStatus, StarSystem, SurfaceSpot
-    from .nav_config import GC_MAX_AGE_SECS, OverlayTextConf
+    from .nav_config import DELETED_MAX_AGE_SECS, GC_MAX_AGE_SECS, OverlayTextConf
     from .overlay_client import OverlayClient
     from .player_location import (
         NavigationUtils,
@@ -39,7 +39,7 @@ except ImportError:
     from mined_names import Commodities
     from mining_event_detector import RhinoMiningEventDetector
     from models import RingScanStatus, StarSystem, SurfaceSpot
-    from nav_config import GC_MAX_AGE_SECS, OverlayTextConf
+    from nav_config import DELETED_MAX_AGE_SECS, GC_MAX_AGE_SECS, OverlayTextConf
     from overlay_client import OverlayClient
     from player_location import (
         NavigationUtils,
@@ -70,6 +70,11 @@ class SurfaceNavigatorPlugin:
         # Sweep expired temporary marks (gc_temporaries). Cheap: sub-ms even on
         # thousands of rows, so safe to run at startup.
         self.db_manager.gc_temporaries(GC_MAX_AGE_SECS)
+
+        # Permanently remove soft-deleted permanent records once they are old
+        # enough. Cheap and idempotent (only rows with a ``deleted_at`` stamp are
+        # touched), so safe to run at startup.
+        self.db_manager.purge_deleted(DELETED_MAX_AGE_SECS)
 
         # Automatic DB update if user do not enter whole description and just starts mining near the marked spot.
         self.rhino_auto_update_db = RhinoMiningDbUpdater(self.db_manager)

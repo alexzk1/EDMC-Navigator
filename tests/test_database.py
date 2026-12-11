@@ -456,6 +456,111 @@ def test_delete_spot(db: DatabaseManager):
     assert db.get_system_spots("Beta") == []
 
 
+# ---- soft delete (set_spot_deleted / purge_deleted) ------------------------
+
+
+def test_set_spot_deleted_hides_row(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    spot = db.get_system_spots("Alpha")[0]
+    assert spot.id is not None
+    assert db.set_spot_deleted(spot.id) is True
+    # Hidden from the scoped reads.
+    assert db.get_system_spots("Alpha") == []
+    assert db.get_planetary_spots(
+        PlayerLocation(star_system=StarSystem(star_name="Alpha"), body_name="b1")
+    ) == []
+    # Gone from the by-id lookup the edit flow uses.
+    assert db.get_spot_by_id(spot.id) is None
+
+
+def test_set_spot_deleted_hides_from_all_and_mineral(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    db.add_spot(_spot("Alpha", "b2", 11.0, 21.0, "iron"))
+    target = db.get_system_spots("Alpha")[0]
+    assert db.set_spot_deleted(target.id) is True
+    # get_all_spots excludes it.
+    assert {s.body_name for s in db.get_all_spots()} == {"b2"}
+    # find_by_mineral excludes it (note the OR precedence the SQL must honour).
+    assert {s.body_name for s in db.find_by_mineral("iron")} == {"b2"}
+
+
+def test_set_spot_deleted_affects_query_spots(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    target = db.get_system_spots("Alpha")[0]
+    assert db.set_spot_deleted(target.id) is True
+    assert db.query_spots(MineralIs("iron"), QueryContext(), system="Alpha") == []
+
+
+def test_set_spot_deleted_marks_deleted_at(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    spot = db.get_system_spots("Alpha")[0]
+    assert db.set_spot_deleted(spot.id) is True
+    row = db._get_connection().execute(  # type: ignore
+        "SELECT deleted_at FROM surface_spots WHERE id = ?", (spot.id,)
+    ).fetchone()
+    assert row[0] is not None  # timestamp stamped, not NULL
+
+
+def test_set_spot_deleted_is_idempotent(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    spot = db.get_system_spots("Alpha")[0]
+    assert db.set_spot_deleted(spot.id) is True
+    # A second mark is a no-op: the row is already gone from reads.
+    assert db.set_spot_deleted(spot.id) is False
+
+
+def test_set_spot_deleted_unknown_id_returns_false(db: DatabaseManager):
+    assert db.set_spot_deleted(999) is False
+
+
+def test_purge_deleted_keeps_fresh_removes_old(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "old", 10.0, 20.0, "iron"))
+    db.add_spot(_spot("Alpha", "fresh", 11.0, 21.0, "iron"))
+    by_body = {s.body_name: s for s in db.get_system_spots("Alpha")}
+    assert set(by_body) == {"old", "fresh"}
+    assert db.set_spot_deleted(by_body["old"].id) is True
+
+    # Backdate the deleted_at stamp so it is older than the 1-hour cutoff.
+    old_ts = (
+        datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017
+        - datetime.timedelta(hours=2)
+    ).isoformat()
+    with db._get_connection() as conn:  # type: ignore
+        conn.execute(
+            "UPDATE surface_spots SET deleted_at = ? WHERE id = ?",
+            (old_ts, by_body["old"].id),
+        )
+
+    deleted = db.purge_deleted(age_secs=3600)
+    assert deleted == 1
+    assert {s.body_name for s in db.get_system_spots("Alpha")} == {"fresh"}
+
+
+def test_purge_deleted_delete_all_ignores_age(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    target = db.get_system_spots("Alpha")[0]
+    assert db.set_spot_deleted(target.id) is True
+    # ``age_secs <= 0`` purges every deleted row regardless of age.
+    deleted = db.purge_deleted(age_secs=0)
+    assert deleted == 1
+    assert db.get_system_spots("Alpha") == []
+
+
+def test_purge_deleted_noop_when_nothing_deleted(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    assert db.purge_deleted(age_secs=3600) == 0
+    assert len(db.get_system_spots("Alpha")) == 1
+
+
+def test_purge_deleted_does_not_touch_active(db: DatabaseManager):
+    db.add_spot(_spot("Alpha", "b1", 10.0, 20.0, "iron"))
+    # A backdated deleted_at on an *active* row must not happen in practice, but
+    # purge_deleted keys off deleted_at alone, so an active row with a NULL
+    # deleted_at is never swept.
+    assert db.purge_deleted(age_secs=0) == 0
+    assert len(db.get_system_spots("Alpha")) == 1
+
+
 def _insert_raw(
     db: DatabaseManager, system: str, body: str, flags: int, last_visit_time: str
 ):
@@ -1410,7 +1515,7 @@ def test_migration_merges_case_dup_and_repoints_spots(db_path: str):
 
     # user_version advanced past 0.
     assert (
-        db._get_connection().execute("PRAGMA user_version").fetchone()[0] == 1
+        db._get_connection().execute("PRAGMA user_version").fetchone()[0] == 2
     )
 
 
@@ -1476,6 +1581,7 @@ def test_migration_rolls_back_on_failure(monkeypatch, db_path):
     CREATE TABLE must not persist and ``user_version`` must stay 0. This pins
     the requirement that the whole migration runs in one transaction."""
 
+    _write_pre_v1_db(db_path)
     def boom(conn):
         conn.execute("CREATE TABLE should_not_persist (a)")
         raise sqlite3.OperationalError("boom")
@@ -1496,7 +1602,7 @@ def test_migration_rolls_back_on_failure(monkeypatch, db_path):
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )
         }
-        assert names == set()
+        assert "should_not_persist" not in names
     finally:
         conn.close()
 

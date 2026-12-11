@@ -57,7 +57,13 @@ _SURFACE_SPOTS_COLS = """
     max_miners INTEGER DEFAULT 1,
     last_visit_time TIMESTAMP,
     notes TEXT COLLATE NOCASE,
-    flags INTEGER NOT NULL DEFAULT 0
+    flags INTEGER NOT NULL DEFAULT 0,
+    -- Soft-delete marker: NULL means the row is active; a non-null value means
+    -- it was deleted by the user and is hidden until ``purge_deleted`` removes
+    -- it once it is old enough. A single column is the one source of truth for
+    -- "is this row deleted" (its presence) and "how old is the deletion" (its
+    -- value), so the two can never drift apart.
+    deleted_at TIMESTAMP
 """
 
 _INDEXES: Sequence[str] = (
@@ -85,14 +91,6 @@ _INDEXES: Sequence[str] = (
 def _create_table(conn: sqlite3.Connection, cols: str, table: str) -> None:
     """Creates ``table`` from a column-list fragment (so DDL is not duplicated)."""
     conn.execute("CREATE TABLE " + table + " (" + cols + ")")
-
-
-def _create_v1_schema(conn: sqlite3.Connection) -> None:
-    """Creates a fresh v1 database (the path a brand-new install takes)."""
-    _create_table(conn, _STAR_SYSTEMS_COLS, "star_systems")
-    _create_table(conn, _SURFACE_SPOTS_COLS, "surface_spots")
-    for ddl in _INDEXES:
-        conn.execute(ddl)
 
 
 def _merge_case_insensitive_star_dupes(conn: sqlite3.Connection) -> None:
@@ -129,21 +127,29 @@ def _v1_add_case_insensitive_collation(conn: sqlite3.Connection) -> None:
     resolving. Case-variant star dupes are merged first so the new ``UNIQUE``
     constraint holds.
     """
-    existing = {
-        r[0]
-        for r in conn.execute(
-            "SELECT name FROM sqlite_master "
-            "WHERE type = 'table' "
-            "AND name IN ('star_systems', 'surface_spots')"
-        )
-    }
-    if not existing:
-        _create_v1_schema(conn)
-        return
+
+    SURFACE_SPOT_V1 = """
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+        star_id INTEGER NOT NULL
+            REFERENCES star_systems(star_id)
+            ON DELETE CASCADE,
+        body_name TEXT NOT NULL COLLATE NOCASE,
+        latitude REAL NOT NULL,
+        longitude REAL NOT NULL,
+        spot_number INTEGER,
+        mineral_type TEXT COLLATE NOCASE,
+        mineral_original TEXT COLLATE NOCASE,
+        amount REAL,
+        density REAL,
+        max_miners INTEGER DEFAULT 1,
+        last_visit_time TIMESTAMP,
+        notes TEXT COLLATE NOCASE,
+        flags INTEGER NOT NULL DEFAULT 0
+    """
 
     _merge_case_insensitive_star_dupes(conn)
     _create_table(conn, _STAR_SYSTEMS_COLS, "star_systems_new")
-    _create_table(conn, _SURFACE_SPOTS_COLS, "surface_spots_new")
+    _create_table(conn, SURFACE_SPOT_V1, "surface_spots_new")
     conn.execute("INSERT INTO star_systems_new SELECT * FROM star_systems")
     conn.execute("INSERT INTO surface_spots_new SELECT * FROM surface_spots")
     conn.execute("DROP TABLE star_systems")
@@ -154,6 +160,35 @@ def _v1_add_case_insensitive_collation(conn: sqlite3.Connection) -> None:
         conn.execute(ddl)
 
 
+def _v2_add_deleted_at(conn: sqlite3.Connection) -> None:
+    """Adds the ``deleted_at`` soft-delete column.
+
+    A plain ``ALTER TABLE ... ADD COLUMN`` -- every existing row gets NULL
+    (active), which is exactly the "nothing is deleted yet" state a live
+    database should be in.
+    """
+
+    conn.execute("ALTER TABLE surface_spots ADD COLUMN deleted_at TIMESTAMP")
+
+
+def try_create_full_new(conn: sqlite3.Connection):
+    existing = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' "
+            "AND name IN ('star_systems', 'surface_spots')"
+        )
+    }
+    if not existing:
+        _create_table(conn, _STAR_SYSTEMS_COLS, "star_systems")
+        _create_table(conn, _SURFACE_SPOTS_COLS, "surface_spots")
+        for ddl in _INDEXES:
+            conn.execute(ddl)
+        return True
+    return False
+
+
 # Append any future migrators to here.
 MIGRATIONS: list[tuple[int, str, Migration]] = [
     (
@@ -161,7 +196,11 @@ MIGRATIONS: list[tuple[int, str, Migration]] = [
         "Add COLLATE NOCASE to searchable text columns",
         _v1_add_case_insensitive_collation,
     ),
-    # (2, "Short description of the next schema change", _migrate_v2),
+    (
+        2,
+        "Add deleted_at soft-delete marker column",
+        _v2_add_deleted_at,
+    ),
 ]
 
 
@@ -189,11 +228,19 @@ def run_migrations(db_path: str) -> None:
         conn.execute("BEGIN")
         try:
             current = conn.execute("PRAGMA user_version").fetchone()[0] or 0
-            for target, description, fn in MIGRATIONS:
-                if target > current:
-                    logger.info("Applying schema migration %d: %s", target, description)
-                    fn(conn)
-                    conn.execute("PRAGMA user_version = " + str(target))
+            if current == 0 and try_create_full_new(conn=conn):
+                conn.execute(
+                    "PRAGMA user_version = "
+                    + str(max(target for target, _, _ in MIGRATIONS))
+                )
+            else:
+                for target, description, fn in MIGRATIONS:
+                    if target > current:
+                        logger.info(
+                            "Applying schema migration %d: %s", target, description
+                        )
+                        fn(conn)
+                        conn.execute("PRAGMA user_version = " + str(target))
             conn.execute("COMMIT")
         except sqlite3.Error:
             # A hard error (IO/busy) may have already ended the transaction;

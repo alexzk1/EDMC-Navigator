@@ -19,6 +19,15 @@ GC_MAX_AGE_SECS: int = 3 * 24 * 60 * 60  # 259200
 
 
 # ---------------------------------------------------------------------------
+# Soft-deleted permanent records (set_spot_deleted / purge_deleted)
+# ---------------------------------------------------------------------------
+# A permanent record the user has deleted (soft-delete: ``deleted_at`` stamped,
+# row hidden) is permanently removed once it is this old. Kept for months so a
+# wrong deletion stays recoverable for a long while. Currently ~6 months.
+DELETED_MAX_AGE_SECS: int = 6 * 30 * 24 * 60 * 60  # ~182 days
+
+
+# ---------------------------------------------------------------------------
 # Overlay text / position
 # ---------------------------------------------------------------------------
 @dataclass(slots=True)

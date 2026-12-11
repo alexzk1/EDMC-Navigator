@@ -623,10 +623,16 @@ class DatabaseManager:
         return spots
 
     def get_all_spots(self) -> list[SurfaceSpot]:
-        """Fetches ALL records from DB. Warning! It can explode things."""
+        """Fetches ALL records from DB. Warning! It can explode things.
+
+        Soft-deleted rows (``deleted_at IS NOT NULL``) are excluded -- they are
+        hidden until :meth:`purge_deleted` removes them.
+        """
         with self._get_connection() as conn:
             return DatabaseManager._fetch_select_cursor(
-                conn.execute(f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM}")
+                conn.execute(
+                    f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} WHERE deleted_at IS NULL"
+                )
             )
 
     def get_planetary_spots(self, location: PlayerLocation | None) -> list[SurfaceSpot]:
@@ -636,7 +642,10 @@ class DatabaseManager:
         with self._get_connection() as conn:
             return DatabaseManager._fetch_select_cursor(
                 conn.execute(
-                    f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} WHERE star_systems.star_name = ? AND body_name = ? ORDER BY surface_spots.id",
+                    f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} "
+                    "WHERE star_systems.star_name = ? AND body_name = ? "
+                    "AND deleted_at IS NULL "
+                    "ORDER BY surface_spots.id",
                     (location.star_system.star_name, location.body_name),
                 )
             )
@@ -651,7 +660,8 @@ class DatabaseManager:
         with self._get_connection() as conn:
             return DatabaseManager._fetch_select_cursor(
                 conn.execute(
-                    f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} WHERE star_systems.star_name = ?",
+                    f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} "
+                    "WHERE star_systems.star_name = ? AND deleted_at IS NULL",
                     (star,),
                 )
             )
@@ -678,7 +688,8 @@ class DatabaseManager:
         with self._get_connection() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT body_name FROM surface_spots "
-                "WHERE body_name != '' ORDER BY body_name"
+                "WHERE body_name != '' AND deleted_at IS NULL "
+                "ORDER BY body_name"
             ).fetchall()
         return [row[0] for row in rows]
 
@@ -713,6 +724,85 @@ class DatabaseManager:
             logger.error(f"Database error during delete_spot: {e}")
             return False
 
+    def set_spot_deleted(self, spot_id: int) -> bool:
+        """Soft-deletes a permanent record by stamping ``deleted_at``.
+
+        The row is *not* removed -- it is simply hidden from every read (the
+        filter is ``deleted_at IS NULL``) and swept permanently once it is old
+        enough (see :meth:`purge_deleted`). This is a safe, reversible delete:
+        a wrong deletion can be undone by clearing ``deleted_at`` again, and the
+        row stays available to any other reader of the DB (e.g. a second
+        project). Only permanent records are offered this way; temporary marks
+        are swept by :meth:`gc_temporaries` as before.
+
+        Returns ``True`` when a still-active row was marked, ``False`` when the
+        id is unknown (never existed, already deleted, or gone by cascade).
+        """
+        try:
+            with self._get_connection() as conn:
+                # The ``deleted_at IS NULL`` guard makes this idempotent: marking
+                # an already-deleted row is a no-op, so the count stays honest.
+                cursor = conn.execute(
+                    "UPDATE surface_spots "
+                    "SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+                    (self._now_utc(), spot_id),
+                )
+                marked = cursor.rowcount > 0
+
+            if marked:
+                # Let the transaction to finish!
+                dispatcher.dispatch(KnownEvents.DATABASE_MODIFIED, EventParams())
+            return marked
+        except sqlite3.Error as e:
+            logger.error(f"Database error during set_spot_deleted: {e}")
+            return False
+
+    def purge_deleted(self, age_secs: int) -> int:
+        """Permanently removes soft-deleted rows once they are old enough.
+
+        The counterpart to :meth:`set_spot_deleted`: rows flagged
+        ``deleted_at IS NOT NULL`` sit hidden until they age past ``age_secs``.
+        Age is measured from ``deleted_at`` against now (UTC), exactly as
+        :meth:`gc_temporaries` measures temporary marks.
+
+        ``age_secs <= 0`` is the "delete everything" sentinel (purge *all*
+        deleted rows regardless of age).
+
+        Returns the number of removed rows.
+        """
+        import datetime
+
+        try:
+            with self._get_connection() as conn:
+                if age_secs <= 0:
+                    cursor = conn.execute(
+                        "DELETE FROM surface_spots WHERE deleted_at IS NOT NULL"
+                    )
+                else:
+                    cutoff = (
+                        datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017
+                        - datetime.timedelta(seconds=age_secs)
+                    ).strftime("%Y-%m-%d %H:%M:%S")
+                    cursor = conn.execute(
+                        """
+                        DELETE FROM surface_spots
+                        WHERE deleted_at IS NOT NULL
+                          AND datetime(deleted_at) < ?
+                        """,
+                        (cutoff,),
+                    )
+                deleted = cursor.rowcount
+
+            # Let the transaction to finish!
+            dispatcher.dispatch(
+                KnownEvents.DATABASE_MODIFIED,
+                EventParams(params={"deleted": deleted}),
+            )
+            return deleted
+        except sqlite3.Error as e:
+            logger.error(f"Database error during purge_deleted: {e}")
+            return 0
+
     def get_spot_by_id(self, spot_id: int) -> SurfaceSpot | None:
         """Fetches a single spot by its DB id, or ``None`` when it is gone.
 
@@ -721,7 +811,8 @@ class DatabaseManager:
         """
         with self._get_connection() as conn:
             cursor = conn.execute(
-                f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} WHERE id = ?",
+                f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} "
+                "WHERE id = ? AND deleted_at IS NULL",
                 (spot_id,),
             )
             spots = self._fetch_select_cursor(cursor)
@@ -823,7 +914,9 @@ class DatabaseManager:
         to_find = f"%{mineral_type}%"
         with self._get_connection() as conn:
             cursor = conn.execute(
-                f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} WHERE mineral_type LIKE ? OR mineral_original LIKE ?",
+                f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} "
+                "WHERE (mineral_type LIKE ? OR mineral_original LIKE ?) "
+                "AND deleted_at IS NULL",
                 (
                     to_find,
                     to_find,
@@ -880,6 +973,9 @@ class DatabaseManager:
 
         where_parts: list[str] = []
         where_params: list[object] = []
+        # Soft-deleted rows (``deleted_at IS NOT NULL``) are hidden from every
+        # search -- this is the one filter that always applies, so it goes first.
+        where_parts.append("deleted_at IS NULL")
         if fragment and fragment != "1 = 1":
             where_parts.append(f"({fragment})")
             where_params.extend(params)

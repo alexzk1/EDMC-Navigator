@@ -343,7 +343,8 @@ class QueryBuilderWindow(tk.Toplevel):
         Tooltip(
             self._result_tree,
             "Search results. Right-click a row to copy the name or coordinates, "
-            "edit it, clone a temporary mark as persistent, or open the system on EDSM.",
+            "edit it, delete a permanent record, clone a temporary mark as "
+            "persistent, or open the system on EDSM.",
         )
         Tooltip(
             self._run_btn,
@@ -948,6 +949,11 @@ class QueryBuilderWindow(tk.Toplevel):
         is_temporary = bool(
             SurfaceSpotFlags(flags) & SurfaceSpotFlags.IS_TEMPORARY_MARK
         )
+        # A tritium ring is auto-generated, not a user entry: it can be edited
+        # and cloned, but never deleted (see ``_build_context_menu``).
+        is_tritium_ring = bool(
+            SurfaceSpotFlags(flags) & SurfaceSpotFlags.TRITIUM_RING_PRESENT
+        )
         target = self._navigable_target(
             flags,
             system,
@@ -962,6 +968,7 @@ class QueryBuilderWindow(tk.Toplevel):
             target=target,
             spot_id=spot_id,
             is_temporary=is_temporary,
+            is_tritium_ring=is_tritium_ring,
         )
         # ``tk_popup`` takes *absolute* screen coords (``x_root``/``y_root``), so
         # the menu lands exactly under the cursor regardless of where the tree
@@ -980,6 +987,7 @@ class QueryBuilderWindow(tk.Toplevel):
         target: PlayerLocation | None = None,
         spot_id: int | None = None,
         is_temporary: bool = False,
+        is_tritium_ring: bool = False,
     ) -> tk.Menu:
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="Copy Name", command=lambda: self._copy(full_name))
@@ -1014,6 +1022,13 @@ class QueryBuilderWindow(tk.Toplevel):
             menu.add_command(
                 label="Edit", command=lambda: self._open_edit_dialog(spot_id)
             )
+            # Permanent, non-ring records can be deleted (soft-delete). A tritium
+            # ring is auto-generated, never a user entry, so it is never offered
+            # here.
+            if not is_tritium_ring:
+                menu.add_command(
+                    label="Delete", command=lambda: self._confirm_delete(spot_id)
+                )
         menu.add_separator()
         menu.add_command(label="Cancel", command=menu.destroy)
         return menu
@@ -1051,6 +1066,28 @@ class QueryBuilderWindow(tk.Toplevel):
             self._run()
         else:
             messagebox.showerror("Error", "Failed to clone the record.")
+
+    def _confirm_delete(self, spot_id: int) -> None:
+        """Soft-delete a single permanent record behind an "Are you sure?" guard.
+
+        One record at a time: a mass delete would risk wiping things the user
+        did not mean to lose. A tritium ring is never offered here -- it is
+        auto-generated, never a user entry. On confirmation the row is hidden
+        (``deleted_at`` stamped) and the managing table re-runs so it
+        disappears; :meth:`purge_deleted` removes it permanently once it is old
+        enough.
+        """
+        if not messagebox.askyesno(
+            "Delete record",
+            "Delete this record?\n\n"
+            "It will be removed from the list. It stays in the database until "
+            "it ages out, so a wrong deletion can still be undone.",
+        ):
+            return
+        if self.db_manager.set_spot_deleted(spot_id):
+            self._run()
+        else:
+            messagebox.showerror("Error", "Failed to delete the record.")
 
     @staticmethod
     def _format_location(point: SurfacePoint) -> str:

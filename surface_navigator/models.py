@@ -24,6 +24,11 @@ class SurfaceSpot:
     max_miners: int = 1  # Rigs count
     last_visit_time: datetime.datetime | None = None
     notes: str | None = None
+    # Soft-delete marker (an ISO-8601 UTC timestamp, or None). A non-null value
+    # means the row was deleted by the user and is hidden until purged; this is
+    # the single source of truth for "is this row deleted". Kept as a plain
+    # string -- the app never formats it, only tests presence and compares it.
+    deleted_at: str | None = None
     # Euclidean distance (light-years) from this spot's star to the current
     # system. Computed by the query engine when the current system's coordinates
     # are known; ``None`` means "distance unavailable" (current system unknown).
@@ -56,6 +61,7 @@ class SurfaceSpot:
             else None,
             "notes": self.notes,
             "flags": self.flags.value,
+            "deleted_at": self.deleted_at,
         }
 
     @classmethod
