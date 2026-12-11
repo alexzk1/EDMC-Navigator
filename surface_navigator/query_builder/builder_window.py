@@ -27,6 +27,7 @@ from tkinter import font as _tk_font
 from tkinter import messagebox, ttk
 from typing import Any
 
+from ..add_spot_dialog import AddSpotDialog
 from ..coordinate import CoordinateFormatter
 from ..database import DatabaseManager, StarNotFoundError
 from ..events_dispatcher import EventParams, KnownEvents, dispatcher
@@ -342,7 +343,7 @@ class QueryBuilderWindow(tk.Toplevel):
         Tooltip(
             self._result_tree,
             "Search results. Right-click a row to copy the name or coordinates, "
-            "or open the system on EDSM.",
+            "edit it, clone a temporary mark as persistent, or open the system on EDSM.",
         )
         Tooltip(
             self._run_btn,
@@ -482,6 +483,7 @@ class QueryBuilderWindow(tk.Toplevel):
         # them separately to copy the full name and to build the EDSM link.
         columns = (
             "full_name",
+            "_id",
             "distance",
             "mineral",
             "note",
@@ -531,7 +533,7 @@ class QueryBuilderWindow(tk.Toplevel):
         # shown in the ``coords`` column. The context menu copies and navigates
         # from these so a pasted coordinate is exact, while the visible column
         # stays narrow (see ``CoordinateFormatter.DB_PRECISION``).
-        hidden = ("system", "body", "rigs", "spot_number", "flags", "_lat", "_lon")
+        hidden = ("_id", "system", "body", "rigs", "spot_number", "flags", "_lat", "_lon")
         for col in columns:
             if col in hidden:
                 # Hidden, but kept: the context menu reads these by name.
@@ -784,11 +786,17 @@ class QueryBuilderWindow(tk.Toplevel):
             meta = ", ".join(extra_segments)
             display_notes = f"{meta} • {notes}" if notes != "-" else meta
 
+        # Temporary marks get a clock prefix (same marker as the main table) so
+        # they stand out as short-lived bookmarks in the results list too.
+        if spot.flags & SurfaceSpotFlags.IS_TEMPORARY_MARK:
+            display_notes = f"\U0001f550 {display_notes}"
+
         self._result_tree.insert(
             "",
             tk.END,
             values=(
                 " ".join(parts) if parts else "—",  # full_name (visible)
+                spot.id,  # _id (hidden) -- used to edit / clone this row
                 self._format_distance(spot.distance_ly),  # distance (visible)
                 (spot.mineral_type or "—").capitalize(),  # mineral
                 display_notes,
@@ -929,14 +937,32 @@ class QueryBuilderWindow(tk.Toplevel):
             return
         full_name = self._result_tree.set(item, "full_name")
         location = self._format_location(point)
+        # ``_id`` is the hidden DB id of this row; ``flags`` tells us whether the
+        # row is a temporary mark (promote via "Clone as persistent") or an
+        # ordinary record (edit in place).
+        try:
+            spot_id: int | None = int(self._result_tree.set(item, "_id"))
+        except (KeyError, ValueError, TypeError):
+            spot_id = None
+        flags = int(self._result_tree.set(item, "flags"))
+        is_temporary = bool(
+            SurfaceSpotFlags(flags) & SurfaceSpotFlags.IS_TEMPORARY_MARK
+        )
         target = self._navigable_target(
-            int(self._result_tree.set(item, "flags")),
+            flags,
             system,
             self._result_tree.set(item, "body"),
             point,
             self._navigate,
         )
-        menu = self._build_context_menu(full_name, location, system, target=target)
+        menu = self._build_context_menu(
+            full_name,
+            location,
+            system,
+            target=target,
+            spot_id=spot_id,
+            is_temporary=is_temporary,
+        )
         # ``tk_popup`` takes *absolute* screen coords (``x_root``/``y_root``), so
         # the menu lands exactly under the cursor regardless of where the tree
         # sits inside the window. ``grab_release`` undoes the grab ``tk_popup``
@@ -952,6 +978,8 @@ class QueryBuilderWindow(tk.Toplevel):
         location: str,
         system: str,
         target: PlayerLocation | None = None,
+        spot_id: int | None = None,
+        is_temporary: bool = False,
     ) -> tk.Menu:
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="Copy Name", command=lambda: self._copy(full_name))
@@ -974,8 +1002,55 @@ class QueryBuilderWindow(tk.Toplevel):
                 ),
             )
         menu.add_separator()
+        # A temporary mark is a short-lived bookmark: offer to promote it to a
+        # persistent record (which can then be edited). Everything else edits in
+        # place. Both actions need the DB id of the clicked row.
+        if is_temporary and spot_id is not None:
+            menu.add_command(
+                label="Clone as persistent",
+                command=lambda: self._clone_as_persistent(spot_id),
+            )
+        elif spot_id is not None:
+            menu.add_command(
+                label="Edit", command=lambda: self._open_edit_dialog(spot_id)
+            )
+        menu.add_separator()
         menu.add_command(label="Cancel", command=menu.destroy)
         return menu
+
+    def _open_edit_dialog(self, spot_id: int) -> None:
+        """Open the edit dialog pre-filled with the row's current values.
+
+        The dialog is a read-only-identity form: star/body/coordinates come from
+        the record and cannot change; notes, spot #, rigs and mineral are
+        editable (an empty value clears the field). See
+        :class:`AddSpotDialog`.
+        """
+        spot = self.db_manager.get_spot_by_id(spot_id)
+        if spot is None:
+            messagebox.showerror("Error", "That record no longer exists.")
+            return
+        parent: Any = self.winfo_toplevel()
+        AddSpotDialog(
+            parent=parent,
+            db_manager=self.db_manager,
+            spot=spot,
+            # Re-run the current query so the edited row reflects the change in
+            # this (managing) table. The dialog fires it on a successful save.
+            on_save=self._run,
+        )
+
+    def _clone_as_persistent(self, spot_id: int) -> None:
+        """Promote a temporary mark to a persistent record.
+
+        The clone keeps everything (star, body, coordinates, mineral, note) but
+        drops the temporary flag, so it survives GC and can then be edited. The
+        results table is re-run so the new persistent row shows up.
+        """
+        if self.db_manager.clone_spot(spot_id):
+            self._run()
+        else:
+            messagebox.showerror("Error", "Failed to clone the record.")
 
     @staticmethod
     def _format_location(point: SurfacePoint) -> str:

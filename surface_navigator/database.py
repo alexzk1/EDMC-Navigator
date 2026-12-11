@@ -713,6 +713,48 @@ class DatabaseManager:
             logger.error(f"Database error during delete_spot: {e}")
             return False
 
+    def get_spot_by_id(self, spot_id: int) -> SurfaceSpot | None:
+        """Fetches a single spot by its DB id, or ``None`` when it is gone.
+
+        Used by the edit flow, which needs the full record to pre-fill the
+        dialog, and by ``clone_spot`` to promote a temporary mark.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                f"SELECT {_SPOTS_SELECT_LIST} {_SPOTS_FROM} WHERE id = ?",
+                (spot_id,),
+            )
+            spots = self._fetch_select_cursor(cursor)
+            return spots[0] if spots else None
+
+    def clone_spot(self, spot_id: int) -> bool:
+        """Creates a persistent copy of a spot (promotes a temporary mark).
+
+        The clone carries every field of the original except the id (which is
+        freshly assigned by ``add_spot``) and the ``IS_TEMPORARY_MARK`` bit,
+        which is always cleared -- a clone is a *persistent* record, so it can
+        then be edited by the regular rules. A tritium ring keeps its
+        ``TRITIUM_RING_PRESENT`` bit, so the clone stays a fuel ring.
+        """
+        spot = self.get_spot_by_id(spot_id)
+        if spot is None:
+            return False
+        clone = SurfaceSpot(
+            star_system=spot.star_system,
+            body_name=spot.body_name,
+            latitude=spot.latitude,
+            longitude=spot.longitude,
+            spot_number=spot.spot_number,
+            mineral_type=spot.mineral_type,
+            mineral_original=spot.mineral_original,
+            amount=spot.amount,
+            density=spot.density,
+            max_miners=spot.max_miners,
+            notes=spot.notes,
+            flags=spot.flags & ~SurfaceSpotFlags.IS_TEMPORARY_MARK,
+        )
+        return self.add_spot(clone)
+
     def gc_temporaries(self, age_secs: int) -> int:
         """Removes temporary marks older than ``age_secs`` seconds.
 

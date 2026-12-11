@@ -1499,3 +1499,84 @@ def test_migration_rolls_back_on_failure(monkeypatch, db_path):
         assert names == set()
     finally:
         conn.close()
+
+
+# -- get_spot_by_id / clone_spot --------------------------------------------
+
+
+def _insert_returning_id(db: DatabaseManager, spot: SurfaceSpot) -> int:
+    """Inserts ``spot`` and returns its freshly assigned DB id."""
+    assert db.add_spot(spot)
+    conn = db._get_connection()
+    try:
+        (spot_id,) = conn.execute(
+            "SELECT id FROM surface_spots ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    return spot_id
+
+
+def test_get_spot_by_id_returns_row_and_none_for_missing(db_path: str):
+    db = DatabaseManager(db_path)
+    spot = _spot("Sol", "B 1", 10.0, 20.0, mineral="Iron", num=3)
+    spot_id = _insert_returning_id(db, spot)
+
+    fetched = db.get_spot_by_id(spot_id)
+    assert fetched is not None
+    assert fetched.id == spot_id
+    assert fetched.body_name == "B 1"
+    assert fetched.mineral_type == "Iron"
+    assert fetched.spot_number == 3
+
+    assert db.get_spot_by_id(999999) is None
+
+
+def test_clone_spot_promotes_temporary_to_persistent(db_path: str):
+    db = DatabaseManager(db_path)
+    temp = _spot("Sol", "B 1", 10.0, 20.0, mineral="Iron", num=3)
+    temp.flags = SurfaceSpotFlags.IS_TEMPORARY_MARK
+    temp_id = _insert_returning_id(db, temp)
+
+    assert db.clone_spot(temp_id)
+
+    # The original temporary mark is left untouched.
+    assert db.get_spot_by_id(temp_id).flags == SurfaceSpotFlags.IS_TEMPORARY_MARK
+
+    # The clone is a new, persistent row carrying the same identity and data.
+    clones = [
+        c
+        for c in db.get_system_spots("Sol")
+        if c.id != temp_id and c.spot_number == 3
+    ]
+    assert len(clones) == 1
+    clone = clones[0]
+    assert clone.body_name == "B 1"
+    assert clone.latitude == 10.0 and clone.longitude == 20.0
+    assert clone.mineral_type == "Iron"
+    # Promoted: the temporary bit is gone.
+    assert clone.flags == SurfaceSpotFlags(0)
+
+
+def test_clone_spot_preserves_tritium_ring(db_path: str):
+    db = DatabaseManager(db_path)
+    ring = SurfaceSpot(
+        star_system="Sol",
+        body_name="B 5 B Ring",
+        latitude=0.0,
+        longitude=0.0,
+        mineral_type="Tritium",
+        mineral_original="Tritium",
+        flags=SurfaceSpotFlags.TRITIUM_RING_PRESENT,
+    )
+    ring_id = _insert_returning_id(db, ring)
+
+    assert db.clone_spot(ring_id)
+
+    clones = [c for c in db.get_system_spots("Sol") if c.id != ring_id]
+    assert len(clones) == 1
+    # A clone of a ring is still a ring...
+    assert SurfaceSpotFlags.TRITIUM_RING_PRESENT in clones[0].flags
+    # ...and is persistent, not a temporary mark.
+    assert SurfaceSpotFlags.IS_TEMPORARY_MARK not in clones[0].flags
+
